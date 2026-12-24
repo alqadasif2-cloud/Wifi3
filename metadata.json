@@ -1,0 +1,6 @@
+{
+  "name": "BackupSystem — معاينة نظام النسخ الاحتياطي",
+  "description": "معاينة تفاعلية لتطبيقي النسخ الاحتياطي (source-app و viewer-app) لنظام أندرويد مع محاكاة المزامنة السحابية وعرض ملفات TXT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

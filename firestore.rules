@@ -1,0 +1,261 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        || (request.auth.token.email == 'lat53312@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSection(s) {
+      return s is string && (s == 'calls' || s == 'sms' || s == 'contacts');
+    }
+
+    function isValidPartsMap(parts) {
+      return parts is map
+        && parts.keys().hasAll(['calls', 'sms', 'contacts'])
+        && parts.keys().hasOnly(['calls', 'sms', 'contacts'])
+        && parts.calls is int && parts.calls >= 0 && parts.calls <= 50
+        && parts.sms is int && parts.sms >= 0 && parts.sms <= 50
+        && parts.contacts is int && parts.contacts >= 0 && parts.contacts <= 50;
+    }
+
+    function isValidProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'username', 'phoneNumber', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'phoneNumber', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid == request.auth.uid && data.uid == uid
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
+        && data.phoneNumber is string && data.phoneNumber.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidMetaState(data, uid) {
+      return data.keys().hasAll(['uid', 'epoch', 'parts', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'epoch', 'parts', 'updatedAt'])
+        && data.uid is string && data.uid.size() <= 128 && data.uid == request.auth.uid && data.uid == uid
+        && data.epoch is int && data.epoch >= 1 && data.epoch <= 1000000
+        && isValidPartsMap(data.parts)
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidFileChunk(data, uid) {
+      return data.keys().hasAll(['uid', 'epoch', 'section', 'partIndex', 'text', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'epoch', 'section', 'partIndex', 'text', 'createdAt'])
+        && data.uid is string && data.uid.size() <= 128 && data.uid == request.auth.uid && data.uid == uid
+        && data.epoch is int && data.epoch >= 1 && data.epoch <= 1000000
+        && isValidSection(data.section)
+        && data.partIndex is int && data.partIndex >= 0 && data.partIndex <= 50
+        && data.text is string && data.text.size() <= 900000
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidUpdateLine(data, uid) {
+      return data.keys().hasAll(['uid', 'epoch', 'section', 'line', 'ts', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'epoch', 'section', 'line', 'ts', 'createdAt'])
+        && data.uid is string && data.uid.size() <= 128 && data.uid == request.auth.uid && data.uid == uid
+        && data.epoch is int && data.epoch >= 1 && data.epoch <= 1000000
+        && isValidSection(data.section)
+        && data.line is string && data.line.size() >= 1 && data.line.size() <= 4096
+        && data.ts is int && data.ts >= 0
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isVaultOwner(vaultId) {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/vaults/$(vaultId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isVaultReader(vaultId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/vaults/$(vaultId)/readers/$(request.auth.uid));
+    }
+
+    function isValidVault(data, vaultId) {
+      return data.keys().hasAll(['vaultId', 'ownerUid', 'joinSecret', 'label', 'createdAt'])
+        && data.keys().hasOnly(['vaultId', 'ownerUid', 'joinSecret', 'label', 'createdAt'])
+        && data.vaultId is string && data.vaultId.size() <= 128 && data.vaultId == vaultId
+        && data.ownerUid is string && data.ownerUid.size() <= 128 && data.ownerUid == request.auth.uid
+        && data.joinSecret is string && data.joinSecret.size() >= 12 && data.joinSecret.size() <= 128
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 64
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidVaultReader(data, vaultId, readerUid) {
+      return data.keys().hasAll(['vaultId', 'readerUid', 'joinSecret', 'joinedAt'])
+        && data.keys().hasOnly(['vaultId', 'readerUid', 'joinSecret', 'joinedAt'])
+        && data.vaultId is string && data.vaultId.size() <= 128 && data.vaultId == vaultId
+        && data.readerUid is string && data.readerUid.size() <= 128 && data.readerUid == request.auth.uid && data.readerUid == readerUid
+        && data.joinSecret is string && data.joinSecret.size() >= 12 && data.joinSecret.size() <= 128
+        && data.joinedAt is timestamp && data.joinedAt == request.time;
+    }
+
+    function isValidVaultMetaState(data, vaultId) {
+      return data.keys().hasAll(['vaultId', 'ownerUid', 'epoch', 'parts', 'updatedAt'])
+        && data.keys().hasOnly(['vaultId', 'ownerUid', 'epoch', 'parts', 'updatedAt'])
+        && data.vaultId is string && data.vaultId.size() <= 128 && data.vaultId == vaultId
+        && data.ownerUid is string && data.ownerUid.size() <= 128 && data.ownerUid == request.auth.uid
+        && data.epoch is int && data.epoch >= 1 && data.epoch <= 1000000
+        && isValidPartsMap(data.parts)
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidVaultFileChunk(data, vaultId) {
+      return data.keys().hasAll(['vaultId', 'ownerUid', 'epoch', 'section', 'partIndex', 'text', 'createdAt'])
+        && data.keys().hasOnly(['vaultId', 'ownerUid', 'epoch', 'section', 'partIndex', 'text', 'createdAt'])
+        && data.vaultId is string && data.vaultId.size() <= 128 && data.vaultId == vaultId
+        && data.ownerUid is string && data.ownerUid.size() <= 128 && data.ownerUid == request.auth.uid
+        && data.epoch is int && data.epoch >= 1 && data.epoch <= 1000000
+        && isValidSection(data.section)
+        && data.partIndex is int && data.partIndex >= 0 && data.partIndex <= 50
+        && data.text is string && data.text.size() <= 900000
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidVaultUpdateLine(data, vaultId) {
+      return data.keys().hasAll(['vaultId', 'ownerUid', 'epoch', 'section', 'line', 'ts', 'createdAt'])
+        && data.keys().hasOnly(['vaultId', 'ownerUid', 'epoch', 'section', 'line', 'ts', 'createdAt'])
+        && data.vaultId is string && data.vaultId.size() <= 128 && data.vaultId == vaultId
+        && data.ownerUid is string && data.ownerUid.size() <= 128 && data.ownerUid == request.auth.uid
+        && data.epoch is int && data.epoch >= 1 && data.epoch <= 1000000
+        && isValidSection(data.section)
+        && data.line is string && data.line.size() >= 1 && data.line.size() <= 4096
+        && data.ts is int && data.ts >= 0
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // Owner/admin role markers (managed exclusively via Firebase Console / Admin SDK)
+    match /admins/{uid} {
+      allow get: if isOwner(uid) && isValidId(uid);
+      allow list, create, update, delete: if false;
+    }
+
+    // User directory (no passwords stored; PII isolated to profile owner and verified admins)
+    match /profiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(uid) && isValidId(uid)
+        && isValidProfile(incoming(), uid)
+        && incoming().createdAt == request.time;
+      allow update: if isOwner(uid) && isValidId(uid)
+        && isValidProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'phoneNumber', 'updatedAt']);
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/meta/state {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow create: if isOwner(uid) && isValidId(uid) && isValidMetaState(incoming(), uid);
+      allow update: if isOwner(uid) && isValidId(uid)
+        && isValidMetaState(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['epoch', 'parts', 'updatedAt']);
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/files/{fileId} {
+      allow get: if isValidId(uid) && isValidId(fileId) && (isOwner(uid) || isAdmin());
+      allow list: if (isOwner(uid) && existing().uid == request.auth.uid) || isAdmin();
+      allow create: if isOwner(uid) && isValidId(uid) && isValidId(fileId)
+        && isValidFileChunk(incoming(), uid);
+      allow update: if false;
+      allow delete: if isValidId(uid) && isValidId(fileId) && (isOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/updates/{updateId} {
+      allow get: if isValidId(uid) && isValidId(updateId) && (isOwner(uid) || isAdmin());
+      allow list: if (isOwner(uid) && existing().uid == request.auth.uid) || isAdmin();
+      allow create: if isOwner(uid) && isValidId(uid) && isValidId(updateId)
+        && isValidUpdateLine(incoming(), uid);
+      allow update: if false;
+      allow delete: if isValidId(uid) && isValidId(updateId) && (isOwner(uid) || isAdmin());
+    }
+
+    match /vaults/{vaultId} {
+      allow get: if isSignedIn() && isValidId(vaultId)
+        && (existing().ownerUid == request.auth.uid || isVaultReader(vaultId));
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(vaultId) && isValidVault(incoming(), vaultId);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(vaultId) && existing().ownerUid == request.auth.uid;
+    }
+
+    match /vaults/{vaultId}/readers/{readerUid} {
+      allow get: if isOwner(readerUid) && isValidId(vaultId) && isValidId(readerUid);
+      allow list: if false;
+      allow create: if isOwner(readerUid) && isValidId(vaultId) && isValidId(readerUid)
+        && isValidVaultReader(incoming(), vaultId, readerUid)
+        && exists(/databases/$(database)/documents/vaults/$(vaultId))
+        && incoming().joinSecret == get(/databases/$(database)/documents/vaults/$(vaultId)).data.joinSecret;
+      allow update: if false;
+      allow delete: if isValidId(vaultId) && isValidId(readerUid)
+        && (isOwner(readerUid) || isVaultOwner(vaultId));
+    }
+
+    match /vaults/{vaultId}/meta/state {
+      allow get: if isValidId(vaultId) && (isVaultOwner(vaultId) || isVaultReader(vaultId));
+      allow list: if false;
+      allow create: if isValidId(vaultId) && isVaultOwner(vaultId)
+        && isValidVaultMetaState(incoming(), vaultId);
+      allow update: if isValidId(vaultId) && isVaultOwner(vaultId)
+        && isValidVaultMetaState(incoming(), vaultId)
+        && incoming().vaultId == existing().vaultId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['epoch', 'parts', 'updatedAt']);
+      allow delete: if isValidId(vaultId) && isVaultOwner(vaultId);
+    }
+
+    match /vaults/{vaultId}/files/{fileId} {
+      allow get: if isValidId(vaultId) && isValidId(fileId)
+        && (isVaultOwner(vaultId) || isVaultReader(vaultId));
+      allow list: if isSignedIn() && existing().vaultId == vaultId
+        && (isVaultOwner(vaultId) || isVaultReader(vaultId));
+      allow create: if isValidId(vaultId) && isValidId(fileId) && isVaultOwner(vaultId)
+        && isValidVaultFileChunk(incoming(), vaultId);
+      allow update: if false;
+      allow delete: if isValidId(vaultId) && isValidId(fileId) && isVaultOwner(vaultId);
+    }
+
+    match /vaults/{vaultId}/updates/{updateId} {
+      allow get: if isValidId(vaultId) && isValidId(updateId)
+        && (isVaultOwner(vaultId) || isVaultReader(vaultId));
+      allow list: if isSignedIn() && existing().vaultId == vaultId
+        && (isVaultOwner(vaultId) || isVaultReader(vaultId));
+      allow create: if isValidId(vaultId) && isValidId(updateId) && isVaultOwner(vaultId)
+        && isValidVaultUpdateLine(incoming(), vaultId);
+      allow update: if false;
+      allow delete: if isValidId(vaultId) && isValidId(updateId) && isVaultOwner(vaultId);
+    }
+  }
+}

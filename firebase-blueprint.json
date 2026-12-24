@@ -1,0 +1,375 @@
+{
+  "entities": {
+    "BackupMetaState": {
+      "title": "BackupMetaState",
+      "description": "Tracks the active backup epoch and chunk counts per section for a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "epoch": {
+          "type": "integer",
+          "description": "Monotonically increasing backup epoch number."
+        },
+        "parts": {
+          "type": "object",
+          "description": "Map of chunk counts for calls, sms, and contacts."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last state update."
+        }
+      },
+      "required": ["uid", "epoch", "parts", "updatedAt"]
+    },
+    "BackupFileChunk": {
+      "title": "BackupFileChunk",
+      "description": "Initial full backup text chunk for a given epoch and section.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "epoch": {
+          "type": "integer",
+          "description": "Backup epoch this chunk belongs to."
+        },
+        "section": {
+          "type": "string",
+          "enum": ["calls", "sms", "contacts"],
+          "description": "Backup section identifier."
+        },
+        "partIndex": {
+          "type": "integer",
+          "description": "Zero-based chunk index."
+        },
+        "text": {
+          "type": "string",
+          "description": "UTF-8 pipe-delimited backup lines.",
+          "maxLength": 900000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["uid", "epoch", "section", "partIndex", "text", "createdAt"]
+    },
+    "BackupUpdateLine": {
+      "title": "BackupUpdateLine",
+      "description": "Single incremental backup entry appended after initial epoch upload.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "epoch": {
+          "type": "integer",
+          "description": "Backup epoch this incremental line belongs to."
+        },
+        "section": {
+          "type": "string",
+          "enum": ["calls", "sms", "contacts"],
+          "description": "Backup section identifier."
+        },
+        "line": {
+          "type": "string",
+          "description": "Formatted pipe-delimited single record line.",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Client event timestamp in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["uid", "epoch", "section", "line", "ts", "createdAt"]
+    },
+    "Vault": {
+      "title": "Vault",
+      "description": "Device backup vault owned by an authenticated source device with a high-entropy join secret.",
+      "type": "object",
+      "properties": {
+        "vaultId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "joinSecret": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 128
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["vaultId", "ownerUid", "joinSecret", "label", "createdAt"]
+    },
+    "VaultReader": {
+      "title": "VaultReader",
+      "description": "Authorized reader registration created by presenting a matching joinSecret.",
+      "type": "object",
+      "properties": {
+        "vaultId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "readerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "joinSecret": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 128
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["vaultId", "readerUid", "joinSecret", "joinedAt"]
+    },
+    "VaultMetaState": {
+      "title": "VaultMetaState",
+      "description": "Tracks the active backup epoch and chunk counts per section for a paired vault.",
+      "type": "object",
+      "properties": {
+        "vaultId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "epoch": {
+          "type": "integer"
+        },
+        "parts": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["vaultId", "ownerUid", "epoch", "parts", "updatedAt"]
+    },
+    "VaultFileChunk": {
+      "title": "VaultFileChunk",
+      "description": "Initial backup text chunk stored inside a paired vault.",
+      "type": "object",
+      "properties": {
+        "vaultId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "epoch": {
+          "type": "integer"
+        },
+        "section": {
+          "type": "string",
+          "enum": ["calls", "sms", "contacts"]
+        },
+        "partIndex": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 900000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["vaultId", "ownerUid", "epoch", "section", "partIndex", "text", "createdAt"]
+    },
+    "VaultUpdateLine": {
+      "title": "VaultUpdateLine",
+      "description": "Single incremental backup line streamed inside a paired vault.",
+      "type": "object",
+      "properties": {
+        "vaultId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "epoch": {
+          "type": "integer"
+        },
+        "section": {
+          "type": "string",
+          "enum": ["calls", "sms", "contacts"]
+        },
+        "line": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "ts": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["vaultId", "ownerUid", "epoch", "section", "line", "ts", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User directory entry stored without credentials so the owner account can inspect users and manage backups.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Display username chosen in the app.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Optional phone number submitted during registration (no password stored).",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "username", "phoneNumber", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server/Console-managed marker document granting owner dashboard privileges to a specific Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "description": "Indicates the UID has owner/admin privileges."
+        }
+      },
+      "required": ["active"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": {
+        "$ref": "#/entities/AdminMarker"
+      },
+      "description": "Read-only admin role marker managed exclusively via Firebase Console or Admin SDK."
+    },
+    "/profiles/{uid}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "User profile directory visible only to the profile owner and verified admins (never stores passwords)."
+    },
+    "/users/{uid}/meta/state": {
+      "schema": {
+        "$ref": "#/entities/BackupMetaState"
+      },
+      "description": "Singleton metadata state document tracking epoch and chunk counts per user."
+    },
+    "/users/{uid}/files/{fileId}": {
+      "schema": {
+        "$ref": "#/entities/BackupFileChunk"
+      },
+      "description": "Initial backup text chunks uploaded by source-app."
+    },
+    "/users/{uid}/updates/{updateId}": {
+      "schema": {
+        "$ref": "#/entities/BackupUpdateLine"
+      },
+      "description": "Incremental backup lines streamed in real time from source-app to viewer-app."
+    },
+    "/vaults/{vaultId}": {
+      "schema": {
+        "$ref": "#/entities/Vault"
+      },
+      "description": "Device backup vault root document holding ownerUid and pairing secret."
+    },
+    "/vaults/{vaultId}/readers/{readerUid}": {
+      "schema": {
+        "$ref": "#/entities/VaultReader"
+      },
+      "description": "Authorized viewer devices/web clients registered to read a paired vault."
+    },
+    "/vaults/{vaultId}/meta/state": {
+      "schema": {
+        "$ref": "#/entities/VaultMetaState"
+      },
+      "description": "Active epoch and chunk counts for a paired vault."
+    },
+    "/vaults/{vaultId}/files/{fileId}": {
+      "schema": {
+        "$ref": "#/entities/VaultFileChunk"
+      },
+      "description": "Initial backup text chunks inside a paired vault."
+    },
+    "/vaults/{vaultId}/updates/{updateId}": {
+      "schema": {
+        "$ref": "#/entities/VaultUpdateLine"
+      },
+      "description": "Incremental backup lines streamed inside a paired vault."
+    }
+  }
+}
