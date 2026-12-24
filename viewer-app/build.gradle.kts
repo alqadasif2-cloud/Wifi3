@@ -7,7 +7,7 @@ android {
     namespace = "com.backup.viewer"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.backup.viewer"; minSdk = 24; targetSdk = 34; versionCode = 1; versionName = "1.0"
+        applicationId = "com.backup.viewer22"; minSdk = 24; targetSdk = 34; versionCode = 2; versionName = "2.0"
         val defUser = (project.findProperty("BACKUP_DEFAULT_USER") as? String) ?: System.getenv("BACKUP_DEFAULT_USER") ?: "eslam"
         buildConfigField("String", "DEFAULT_USER", "\"$defUser\"")
         buildConfigField("String", "FIRESTORE_DB_ID", "\"ai-studio-backupsystem-c352d81f-6879-4c6c-9ad3-596ed8c1faf2\"")

@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <application
-        android:label="2"
+        android:label="22"
         android:allowBackup="false"
         android:supportsRtl="true"
         android:icon="@android:drawable/sym_def_app_icon"

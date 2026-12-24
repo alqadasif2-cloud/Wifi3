@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <application
-        android:label="1"
+        android:label="11"
         android:allowBackup="false"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"

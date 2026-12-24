@@ -238,7 +238,7 @@ fun Home(username: String, onLogout: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 32.dp)
                 ) {
                     Text(
-                        text = "1",
+                        text = "11",
                         color = Color.White,
                         style = TextStyle(
                             fontSize = 136.sp,

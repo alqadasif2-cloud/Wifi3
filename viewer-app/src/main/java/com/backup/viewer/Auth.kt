@@ -49,7 +49,7 @@ object AuthHelper {
             m.contains("OPERATION_NOT_ALLOWED", true) || m.contains("CONFIGURATION_NOT_FOUND", true) ->
                 "يرجى تفعيل Email/Password في Firebase Authentication من لوحة Firebase"
             m.contains("INVALID_LOGIN_CREDENTIALS", true) || m.contains("WRONG_PASSWORD", true) || m.contains("USER_NOT_FOUND", true) ->
-                "اسم المستخدم أو كلمة المرور غير صحيحة، أو أنشئ الحساب من التطبيق 1 أولاً"
+                "اسم المستخدم أو كلمة المرور غير صحيحة، أو أنشئ الحساب من التطبيق 11 أولاً"
             m.contains("EMAIL_ALREADY_IN_USE", true) ->
                 "الحساب موجود بالفعل — اضغط «تسجيل الدخول»"
             m.contains("WEAK_PASSWORD", true) ->
@@ -112,7 +112,7 @@ fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
     ) {
         Text("النسخ الاحتياطية", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
         Spacer(Modifier.height(6.dp))
-        Text("سجّل الدخول بنفس اسم المستخدم وكلمة المرور المستخدمين في التطبيق 1", fontSize = 13.sp, color = Color(0xFF475569))
+        Text("سجّل الدخول بنفس اسم المستخدم وكلمة المرور المستخدمين في التطبيق 11", fontSize = 13.sp, color = Color(0xFF475569))
         Spacer(Modifier.height(20.dp))
 
         OutlinedTextField(

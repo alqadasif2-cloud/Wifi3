@@ -233,7 +233,7 @@ object Engine {
             prefs(app).edit().putString("uid", uid).apply()
         }
         ready = prefs(app).getLong("epoch", 0L) != 0L
-        status = if (ready) "جارٍ التحديث..." else "متصل • بانتظار النسخة الأولى من التطبيق 1..."
+        status = if (ready) "جارٍ التحديث..." else "متصل • بانتظار النسخة الأولى من التطبيق 11..."
         val db = firestore()
         metaReg = db.collection("users").document(uid).collection("meta").document("state")
             .addSnapshotListener { snap, err ->

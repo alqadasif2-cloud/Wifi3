@@ -20,7 +20,7 @@ jobs:
           if [ -f google-services.json ]; then
             for d in source-app viewer-app; do [ -f "$d/google-services.json" ] || cp google-services.json "$d/"; done
           fi
-          for pair in source-app:com.backup.source viewer-app:com.backup.viewer; do
+          for pair in source-app:com.backup.source11 viewer-app:com.backup.viewer22; do
             d="${pair%%:*}"; pk="${pair##*:}"
             if [ ! -f "$d/google-services.json" ]; then
               echo "::error::الملف $d/google-services.json غير موجود. ضعه في المجلد ثم ارفع التغيير."; exit 1

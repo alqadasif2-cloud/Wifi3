@@ -319,7 +319,7 @@ fun Section(section: String, title: String) {
             }
         }
         if (!Engine.ready) {
-            EmptyBox("متصل بحسابك • بانتظار النسخة الأولى من التطبيق 1...")
+            EmptyBox("متصل بحسابك • بانتظار النسخة الأولى من التطبيق 11...")
         } else if (rows.isEmpty()) {
             EmptyBox("لا توجد بيانات")
         } else {
