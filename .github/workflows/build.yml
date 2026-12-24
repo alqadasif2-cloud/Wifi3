@@ -17,11 +17,17 @@ jobs:
           gradle-version: 8.7
       - name: Check google-services.json
         run: |
-          if [ -f google-services.json ]; then
-            for d in source-app viewer-app; do [ -f "$d/google-services.json" ] || cp google-services.json "$d/"; done
-          fi
           for pair in source-app:com.backup.source11 viewer-app:com.backup.viewer22; do
             d="${pair%%:*}"; pk="${pair##*:}"
+            if [ ! -f "$d/google-services.json" ] || ! grep -q "\"$pk\"" "$d/google-services.json"; then
+              for cand in google-services.json public/assets/aistudio/google-services*.json; do
+                if [ -f "$cand" ] && grep -q "\"$pk\"" "$cand"; then
+                  cp "$cand" "$d/google-services.json"
+                  echo "Copied $cand -> $d/google-services.json"
+                  break
+                fi
+              done
+            fi
             if [ ! -f "$d/google-services.json" ]; then
               echo "::error::الملف $d/google-services.json غير موجود. ضعه في المجلد ثم ارفع التغيير."; exit 1
             fi
