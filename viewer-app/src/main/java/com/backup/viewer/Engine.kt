@@ -6,9 +6,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
-import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,12 +36,21 @@ data class UserProfile(
     val createdAtMs: Long = 0L
 )
 
+data class RegistrationRequest(
+    val uid: String,
+    val username: String,
+    val phoneNumber: String,
+    val status: String,
+    val createdAtMs: Long = 0L
+)
+
 /**
  * يستمع إلى users/{uid}/meta/state و files و updates في Firestore مباشرة،
  * ويدعم وضع المالك (admin) لاستعراض جميع المستخدمين وبيانات كل مستخدم وحذفه.
  */
 object Engine {
     private const val BOOTSTRAP_ADMIN_EMAIL = "lat53312@gmail.com"
+    private const val OWNER_UID = "uRVaOWcCLOcm8eWQNolPjryhvco2"
 
     var version by mutableIntStateOf(0)
     var status by mutableStateOf("جارٍ الاتصال...")
@@ -53,12 +63,14 @@ object Engine {
     var usersLoading by mutableStateOf(false)
     var usersError by mutableStateOf<String?>(null)
     var selectedUser by mutableStateOf<UserProfile?>(null)
+    var requests by mutableStateOf<List<RegistrationRequest>>(emptyList())
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private var metaReg: ListenerRegistration? = null
     private var updReg: ListenerRegistration? = null
     private var usersReg: ListenerRegistration? = null
+    private var requestsReg: ListenerRegistration? = null
     private var curEpoch = 0L
     private var activeUid: String? = null
 
@@ -84,10 +96,12 @@ object Engine {
     fun stop() {
         stopDataListeners()
         usersReg?.remove(); usersReg = null
+        requestsReg?.remove(); requestsReg = null
         selectedUser = null
         isAdmin = false
         roleChecking = false
         users = emptyList()
+        requests = emptyList()
         usersLoading = false
         usersError = null
     }
@@ -108,19 +122,34 @@ object Engine {
         val uid = user.uid
         scope.launch {
             val adminByEmail = user.email.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified
-            val adminByMarker = try {
-                firestore().collection("admins").document(uid).get().await().exists()
-            } catch (_: Exception) {
-                false
+            val adminByUid = uid == OWNER_UID
+            var roleCheckErr: String? = null
+            val adminByMarker = if (adminByEmail || adminByUid) {
+                true
+            } else {
+                try {
+                    firestore().collection("admins").document(uid).get(Source.SERVER).await().exists()
+                } catch (serverErr: Exception) {
+                    roleCheckErr = serverErr.message
+                    try {
+                        firestore().collection("admins").document(uid).get(Source.CACHE).await().exists()
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
             }
-            val granted = adminByEmail || adminByMarker
+            val granted = adminByEmail || adminByUid || adminByMarker
             withContext(Dispatchers.Main) {
                 isAdmin = granted
                 roleChecking = false
                 if (granted) {
+                    errorMsg = null
                     startUsersListener()
                 } else {
                     start(app, uid)
+                    if (!roleCheckErr.isNullOrBlank()) {
+                        errorMsg = "تعذر التحقق من صلاحية المالك ($uid): $roleCheckErr"
+                    }
                 }
             }
         }
@@ -131,7 +160,6 @@ object Engine {
         usersLoading = true
         usersError = null
         usersReg = firestore().collection("profiles")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(200)
             .addSnapshotListener { snap, err ->
                 usersLoading = false
@@ -145,9 +173,91 @@ object Engine {
                     val phone = d.getString("phoneNumber")?.trim().orEmpty()
                     val ts = d.getTimestamp("createdAt")?.toDate()?.time ?: 0L
                     UserProfile(uid = id, username = name, phoneNumber = phone, createdAtMs = ts)
-                } ?: emptyList()
+                }?.sortedByDescending { it.createdAtMs } ?: emptyList()
                 users = list
             }
+        startRequestsListener()
+    }
+
+    fun startRequestsListener() {
+        requestsReg?.remove()
+        requestsReg = firestore().collection("registrationRequests")
+            .limit(200)
+            .addSnapshotListener { snap, _ ->
+                val list = snap?.documents?.mapNotNull { d ->
+                    val id = d.getString("uid") ?: d.id
+                    val name = d.getString("username")?.trim().orEmpty().ifEmpty { "—" }
+                    val phone = d.getString("phoneNumber")?.trim().orEmpty()
+                    val status = d.getString("status") ?: "pending"
+                    val ts = d.getTimestamp("createdAt")?.toDate()?.time ?: 0L
+                    RegistrationRequest(uid = id, username = name, phoneNumber = phone, status = status, createdAtMs = ts)
+                }?.sortedByDescending { it.createdAtMs } ?: emptyList()
+                requests = list
+            }
+    }
+
+    fun decideRequest(req: RegistrationRequest, approve: Boolean, onDone: (Boolean, String?) -> Unit) {
+        if (!isAdmin) {
+            onDone(false, "هذه العملية مخصصة لحساب المالك فقط")
+            return
+        }
+        scope.launch {
+            try {
+                val db = firestore()
+                val reqRef = db.collection("registrationRequests").document(req.uid)
+                if (!approve) {
+                    reqRef.update(
+                        mapOf(
+                            "status" to "rejected",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    val profileRef = db.collection("profiles").document(req.uid)
+                    val existing = profileRef.get().await()
+                    val batch = db.batch()
+                    batch.update(
+                        reqRef,
+                        mapOf(
+                            "status" to "approved",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    if (existing.exists()) {
+                        batch.update(
+                            profileRef,
+                            mapOf(
+                                "username" to req.username.take(64),
+                                "phoneNumber" to req.phoneNumber.take(32),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        batch.set(
+                            profileRef,
+                            mapOf(
+                                "uid" to req.uid,
+                                "username" to req.username.take(64),
+                                "phoneNumber" to req.phoneNumber.take(32),
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+                withContext(Dispatchers.Main) {
+                    requests = requests.map {
+                        if (it.uid == req.uid) it.copy(status = if (approve) "approved" else "rejected") else it
+                    }
+                    onDone(true, null)
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    onDone(false, e.message ?: "تعذر حفظ القرار")
+                }
+            }
+        }
     }
 
     fun selectUser(c: Context, profile: UserProfile) {
@@ -187,6 +297,17 @@ object Engine {
                     if (byId.exists()) byId else null
                 } else null
                 if (doc == null) {
+                    val metaFallback = if (clean.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) {
+                        val m = firestore().collection("users").document(clean).collection("meta").document("state").get().await()
+                        if (m.exists()) UserProfile(uid = clean, username = clean, phoneNumber = "", createdAtMs = 0L) else null
+                    } else null
+                    if (metaFallback != null) {
+                        withContext(Dispatchers.Main) {
+                            selectUser(app, metaFallback)
+                            onDone(true, null)
+                        }
+                        return@launch
+                    }
                     withContext(Dispatchers.Main) {
                         onDone(false, "لم يتم العثور على مستخدم بهذا الاسم أو المعرّف")
                     }

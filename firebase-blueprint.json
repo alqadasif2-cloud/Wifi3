@@ -308,6 +308,40 @@
         }
       },
       "required": ["active"]
+    },
+    "RegistrationRequest": {
+      "title": "RegistrationRequest",
+      "description": "Pending account creation request reviewed by the owner before granting access (never stores passwords or verification codes).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "phoneNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "phoneNumber", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -322,6 +356,12 @@
         "$ref": "#/entities/UserProfile"
       },
       "description": "User profile directory visible only to the profile owner and verified admins (never stores passwords)."
+    },
+    "/registrationRequests/{uid}": {
+      "schema": {
+        "$ref": "#/entities/RegistrationRequest"
+      },
+      "description": "Account creation requests pending owner approval or rejection (no passwords or codes stored)."
     },
     "/users/{uid}/meta/state": {
       "schema": {

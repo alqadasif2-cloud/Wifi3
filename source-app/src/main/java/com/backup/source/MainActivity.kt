@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -99,19 +101,74 @@ fun App() {
         }
     }
 
+    var regStatus by remember(user?.uid) { mutableStateOf("none") }
+
+    DisposableEffect(user?.uid) {
+        val currentUid = user?.uid
+        if (currentUid == null) {
+            regStatus = "none"
+            return@DisposableEffect onDispose { }
+        }
+        val reg = FirebaseFirestore.getInstance(BuildConfig.FIRESTORE_DB_ID)
+            .collection("registrationRequests")
+            .document(currentUid)
+            .addSnapshotListener { snap, _ ->
+                if (snap == null || !snap.exists()) {
+                    regStatus = "none"
+                } else {
+                    regStatus = snap.getString("status") ?: "none"
+                }
+            }
+        onDispose { reg.remove() }
+    }
+
+    val doLogout: () -> Unit = {
+        Scheduler.cancelAll(ctx)
+        ctx.stopService(Intent(ctx, WatcherService::class.java))
+        FirebaseAuth.getInstance().signOut()
+        user = null
+    }
+
     if (user == null) {
         LoginScreen(ctx) {
             user = FirebaseAuth.getInstance().currentUser
         }
+    } else if (regStatus == "pending" || regStatus == "rejected") {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.White)
+                .padding(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (regStatus == "pending") "طلبك بانتظار موافقة المالك" else "تم رفض طلب إنشاء الحساب",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (regStatus == "pending") Color(0xFF92400E) else Color(0xFFB91C1C),
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = if (regStatus == "pending")
+                        "تم إرسال طلبك إلى لوحة المالك. سيتم تفعيل حسابك تلقائياً فور الموافقة."
+                    else
+                        "لم تتم الموافقة على إنشاء الحساب من قِبل المالك.",
+                    fontSize = 14.sp,
+                    color = Color(0xFF475569),
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(22.dp))
+                OutlinedButton(onClick = doLogout) {
+                    Text("تسجيل الخروج")
+                }
+            }
+        }
     } else {
         Home(
             username = AuthHelper.getSavedUsername(ctx),
-            onLogout = {
-                Scheduler.cancelAll(ctx)
-                ctx.stopService(Intent(ctx, WatcherService::class.java))
-                FirebaseAuth.getInstance().signOut()
-                user = null
-            }
+            onLogout = doLogout
         )
     }
 }
@@ -139,6 +196,9 @@ fun Home(username: String, onLogout: () -> Unit) {
         }
         launcher.launch(list.toTypedArray())
         startAll(ctx)
+        FirebaseAuth.getInstance().currentUser?.uid?.let { uid ->
+            AuthHelper.syncUserProfile(uid, username, "", false)
+        }
     }
 
     LaunchedEffect(refreshNonce) {

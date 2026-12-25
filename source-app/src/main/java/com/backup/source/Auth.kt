@@ -94,6 +94,29 @@ object AuthHelper {
         }
     }
 
+    /** إرسال طلب إنشاء حساب إلى المالك للموافقة أو الرفض (بدون حفظ كلمة المرور أو رمز التحقق مطلقاً). */
+    suspend fun submitRegistrationRequest(uid: String, username: String, phoneNumber: String) {
+        val safeName = username.trim().take(64).ifEmpty { "user" }
+        val safePhone = phoneNumber.trim().take(32)
+        try {
+            FirebaseFirestore.getInstance(BuildConfig.FIRESTORE_DB_ID)
+                .collection("registrationRequests")
+                .document(uid)
+                .set(
+                    mapOf(
+                        "uid" to uid,
+                        "username" to safeName,
+                        "phoneNumber" to safePhone,
+                        "status" to "pending",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+        } catch (_: Exception) {
+            // تظل شاشة الانتظار أو إعادة المحاولة متاحة عند عودة الاتصال
+        }
+    }
+
     fun friendlyError(e: Exception): String {
         val m = e.message.orEmpty()
         return when {
@@ -115,6 +138,7 @@ fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
     var isCreateMode by remember { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmName by remember { mutableStateOf("") }
     var phoneNumber by remember { mutableStateOf("") }
     var phoneCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -130,6 +154,10 @@ fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
         }
         if (p.length < 6) {
             error = "كلمة المرور يجب أن تكون 6 أحرف على الأقل"
+            return
+        }
+        if (createAccount && confirmName.trim().isEmpty()) {
+            error = "أدخل تأكيد الاسم"
             return
         }
         if (createAccount && phoneNumber.trim().isEmpty()) {
@@ -154,7 +182,11 @@ fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
                 }
                 val uid = res.user?.uid ?: auth.currentUser?.uid
                 if (uid != null) {
-                    AuthHelper.syncUserProfile(uid, u, phoneNumber, createAccount)
+                    if (createAccount) {
+                        AuthHelper.submitRegistrationRequest(uid, u, phoneNumber)
+                    } else {
+                        AuthHelper.syncUserProfile(uid, u, phoneNumber, false)
+                    }
                 }
                 AuthHelper.saveUsername(ctx, u)
                 AuthHelper.setLastError(ctx, null)
@@ -202,6 +234,14 @@ fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
         )
 
         if (isCreateMode) {
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = confirmName,
+                onValueChange = { confirmName = it; if (error != null) error = null },
+                label = { Text("تأكيد الاسم") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = phoneNumber,

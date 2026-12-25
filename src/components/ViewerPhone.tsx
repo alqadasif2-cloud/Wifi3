@@ -1,13 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Download,
   Mail,
   Phone,
+  RefreshCw,
   Search,
+  Trash2,
   User,
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { RegistrationRequest, UserProfile } from '../firebase';
 import {
   BackupRecord,
   SectionKey,
@@ -27,6 +31,22 @@ interface ViewerPhoneProps {
   engineStatus: string;
   isOnline: boolean;
   onNotify: (msg: string) => void;
+  isAdmin?: boolean;
+  selectedUser?: UserProfile | null;
+  users?: UserProfile[];
+  usersLoading?: boolean;
+  usersError?: string | null;
+  onRefreshUsers?: () => void;
+  onSelectUser?: (profile: UserProfile) => void;
+  onDirectLogin?: (raw: string) => Promise<string | null>;
+  onBackToOwner?: () => void;
+  onDeleteUser?: (uid: string) => Promise<string | null>;
+  onImpersonateUser?: (profile: UserProfile) => Promise<string | null>;
+  serverAdminError?: string | null;
+  currentUid?: string | null;
+  requests?: RegistrationRequest[];
+  onApproveRequest?: (req: RegistrationRequest) => Promise<string | null>;
+  onRejectRequest?: (req: RegistrationRequest) => Promise<string | null>;
 }
 
 const TABS: Array<{ key: SectionKey; title: string; icon: React.ReactNode }> = [
@@ -42,7 +62,31 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
   engineStatus,
   isOnline,
   onNotify,
+  isAdmin = false,
+  selectedUser = null,
+  users = [],
+  usersLoading = false,
+  usersError = null,
+  onRefreshUsers,
+  onSelectUser,
+  onDirectLogin,
+  onBackToOwner,
+  onDeleteUser,
+  onImpersonateUser,
+  serverAdminError = null,
+  currentUid = null,
+  requests = [],
+  onApproveRequest,
+  onRejectRequest,
 }) => {
+  const [userSearch, setUserSearch] = useState('');
+  const [directInput, setDirectInput] = useState('');
+  const [directBusy, setDirectBusy] = useState(false);
+  const [directErr, setDirectErr] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<UserProfile | null>(null);
+  const [deletingUid, setDeletingUid] = useState<string | null>(null);
+  const [impersonatingUid, setImpersonatingUid] = useState<string | null>(null);
+  const [decidingUid, setDecidingUid] = useState<string | null>(null);
   const [tab, setTab] = useState<SectionKey>('calls');
   const [queryByTab, setQueryByTab] = useState<Record<SectionKey, string>>({
     calls: '',
@@ -158,16 +202,66 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
     }
   };
 
+  const showOwnerDashboard = isAdmin && !selectedUser;
+  const pendingRequests = useMemo(
+    () => requests.filter((r) => r.status === 'pending'),
+    [requests]
+  );
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(
+      (u) =>
+        u.username.toLowerCase().includes(q) ||
+        u.phoneNumber.toLowerCase().includes(q) ||
+        u.uid.toLowerCase().includes(q)
+    );
+  }, [users, userSearch]);
+
+  const handleDirectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onDirectLogin) return;
+    setDirectBusy(true);
+    setDirectErr(null);
+    const err = await onDirectLogin(directInput);
+    setDirectBusy(false);
+    if (err) {
+      setDirectErr(err);
+    } else {
+      setDirectInput('');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete || !onDeleteUser) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
+    setDeletingUid(target.uid);
+    const err = await onDeleteUser(target.uid);
+    setDeletingUid(null);
+    if (err) {
+      onNotify(err);
+    } else {
+      onNotify(`تم حذف المستخدم ${target.username} وبياناته`);
+    }
+  };
+
+  const formatCreated = (ms: number) => {
+    if (!ms) return 'غير محدد';
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+
   return (
     <div className="flex flex-col items-center">
       <div className="mb-3 flex w-full max-w-[348px] items-center justify-between px-1">
         <div>
-          <h3 className="font-display text-base font-bold text-slate-900">التطبيق 2 (العارض)</h3>
+          <h3 className="font-display text-base font-bold text-slate-900">التطبيق 22 (العارض)</h3>
           <p className="font-mono text-xs text-slate-500" dir="ltr">
-            com.backup.viewer
+            com.backup.viewer22
           </p>
         </div>
-        <span className="text-xs text-slate-500">جهاز العرض</span>
+        <span className="text-xs text-slate-500">{isAdmin ? 'وضع المالك' : 'جهاز العرض'}</span>
       </div>
 
       {/* Android Device Frame */}
@@ -185,15 +279,319 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
             </div>
           </div>
 
+          {showOwnerDashboard ? (
+            <>
+              {/* Owner Header */}
+              <div className="flex shrink-0 items-center justify-between bg-[#2563EB] px-4 py-2.5 text-white shadow-sm">
+                <div className="min-w-0">
+                  <h4 className="font-display text-base font-bold leading-tight">
+                    لوحة المالك • <span dir="ltr">{username}</span>
+                  </h4>
+                  <p className="truncate text-[11px] text-white/80 tabular-nums">
+                    عدد المستخدمين: {users.length}
+                  </p>
+                </div>
+                {onRefreshUsers && (
+                  <button
+                    type="button"
+                    onClick={onRefreshUsers}
+                    className="flex shrink-0 items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/25"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    تحديث
+                  </button>
+                )}
+              </div>
+
+              <div className="phone-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+                {/* Direct Login Into Any User Account */}
+                <form
+                  onSubmit={(e) => void handleDirectSubmit(e)}
+                  className="rounded-2xl bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                >
+                  <p className="text-xs font-bold text-slate-900">دخول مباشر إلى أي حساب مستخدم</p>
+                  <p className="mt-0.5 text-[10px] text-slate-500">
+                    اكتب اسم المستخدم أو المعرّف (UID) للدخول دون كلمة مرور.
+                  </p>
+                  <div className="mt-2 flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={directInput}
+                      onChange={(e) => {
+                        setDirectInput(e.target.value);
+                        if (directErr) setDirectErr(null);
+                      }}
+                      placeholder="username / UID"
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-[#2563EB]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={directBusy}
+                      className="shrink-0 rounded-xl bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {directBusy ? '...' : 'دخول'}
+                    </button>
+                  </div>
+                  {directErr && <p className="mt-1 text-[11px] text-red-600">{directErr}</p>}
+                </form>
+
+                {/* Pending Registration Approval Requests */}
+                {pendingRequests.length > 0 && (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-bold text-amber-950">طلبات حسابات بانتظار موافقتك</p>
+                      <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-950 tabular-nums">
+                        {pendingRequests.length}
+                      </span>
+                    </div>
+                    {pendingRequests.map((req) => {
+                      const reqBusy = decidingUid === req.uid;
+                      return (
+                        <div key={req.uid} className="rounded-xl bg-white p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.06)]">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-900" dir="ltr">
+                              {req.username}
+                            </p>
+                            <p className="truncate text-[10px] text-slate-600">
+                              الهاتف: <span dir="ltr">{req.phoneNumber || 'غير مسجل'}</span>
+                            </p>
+                            <p className="truncate font-mono text-[9px] text-slate-400" dir="ltr">
+                              UID: {req.uid}
+                            </p>
+                          </div>
+                          <div className="mt-2 flex gap-1.5">
+                            <button
+                              type="button"
+                              disabled={reqBusy}
+                              onClick={async () => {
+                                if (!onApproveRequest) return;
+                                setDecidingUid(req.uid);
+                                const err = await onApproveRequest(req);
+                                setDecidingUid(null);
+                                if (err) onNotify(err);
+                                else onNotify(`تمت الموافقة على حساب ${req.username}`);
+                              }}
+                              className="flex-1 rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {reqBusy ? '...' : 'موافقة'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={reqBusy}
+                              onClick={async () => {
+                                if (!onRejectRequest) return;
+                                setDecidingUid(req.uid);
+                                const err = await onRejectRequest(req);
+                                setDecidingUid(null);
+                                if (err) onNotify(err);
+                                else onNotify(`تم رفض طلب ${req.username}`);
+                              }}
+                              className="flex-1 rounded-lg border border-red-200 bg-white px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+                            >
+                              {reqBusy ? '...' : 'رفض'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Filter */}
+                <div className="relative">
+                  <Search className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="تصفية القائمة بالاسم أو رقم الهاتف"
+                    className="w-full rounded-xl border border-slate-300 bg-white py-1.5 pr-8 pl-3 text-xs text-slate-900 outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                <div className="rounded-xl bg-blue-50 px-3 py-2 text-[10px] leading-relaxed text-blue-900">
+                  لأسباب أمنية لا تُخزَّن أو تُعرض كلمات المرور كنص مكشوف. الدخول المباشر يبقيك بجلسة المالك مع عرض كامل بيانات المستخدم المختار.
+                </div>
+
+                {serverAdminError && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[10px] leading-relaxed text-amber-900">
+                    {serverAdminError}
+                  </div>
+                )}
+
+                {usersError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] leading-relaxed text-red-700">
+                    {/permission|insufficient|PERMISSION_DENIED/i.test(usersError) ? (
+                      <>
+                        <p className="font-bold">قواعد Firestore غير منشورة أو تمنع قراءة قائمة المستخدمين.</p>
+                        <p className="mt-1">
+                          انسخ محتوى ملف <span className="font-mono" dir="ltr">firestore.rules</span> وانشره في قاعدة البيانات{' '}
+                          <span className="font-mono break-all" dir="ltr">ai-studio-backupsystem-c352d81f-6879-4c6c-9ad3-596ed8c1faf2</span>.
+                        </p>
+                        <a
+                          href="https://console.firebase.google.com/project/majestic-interface-ksmzh/firestore/databases/ai-studio-backupsystem-c352d81f-6879-4c6c-9ad3-596ed8c1faf2/rules"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-1.5 inline-block font-bold underline"
+                        >
+                          فتح قواعد Firestore في Firebase Console
+                        </a>
+                      </>
+                    ) : (
+                      usersError
+                    )}
+                  </div>
+                )}
+
+                {usersLoading && users.length === 0 ? (
+                  <div className="flex flex-1 items-center justify-center py-8 text-xs text-slate-500">
+                    جارٍ تحميل قائمة المستخدمين...
+                  </div>
+                ) : filteredUsers.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 py-8 text-center text-xs leading-relaxed text-slate-500">
+                    <p className="font-semibold text-slate-700">لا يوجد مستخدمون مسجلون في القائمة بعد</p>
+                    <p className="text-[11px]">
+                      يظهر هنا كل مستخدم ينشئ حساباً أو يسجّل الدخول عبر التطبيق 11 أو صفحة التسجيل.
+                      الحسابات القديمة تظهر بمجرد تسجيل دخولها مرة واحدة.
+                    </p>
+                  </div>
+                ) : (
+                  filteredUsers.map((u) => {
+                    const busy = deletingUid === u.uid;
+                    const isSelf = Boolean(currentUid && u.uid === currentUid);
+                    return (
+                      <div key={u.uid} className="rounded-2xl bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.06)]">
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-[#2563EB]">
+                            {u.username.slice(0, 1).toUpperCase() || 'U'}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate text-sm font-bold text-slate-900" dir="ltr">
+                                {u.username}
+                              </p>
+                              {isSelf && (
+                                <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                                  المالك
+                                </span>
+                              )}
+                            </div>
+                            <p className="truncate text-[11px] text-slate-600">
+                              الهاتف: <span dir="ltr">{u.phoneNumber || 'غير مسجل'}</span>
+                            </p>
+                            <p className="text-[10px] text-slate-400 tabular-nums">
+                              التسجيل: {formatCreated(u.createdAtMs)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="mt-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[10px] text-slate-500">
+                          <p>كلمة المرور: محمية ومشفرة</p>
+                          <p className="truncate font-mono" dir="ltr">UID: {u.uid}</p>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy || impersonatingUid === u.uid}
+                            onClick={() => onSelectUser?.(u)}
+                            className="flex-1 rounded-xl bg-[#2563EB] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            دخول مباشر للحساب
+                          </button>
+                          {!isSelf && onImpersonateUser && (
+                            <button
+                              type="button"
+                              disabled={busy || impersonatingUid === u.uid}
+                              onClick={async () => {
+                                setImpersonatingUid(u.uid);
+                                const err = await onImpersonateUser(u);
+                                setImpersonatingUid(null);
+                                if (err) onNotify(err);
+                              }}
+                              className="rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-[#1D4ED8] hover:bg-blue-100 disabled:opacity-50"
+                            >
+                              {impersonatingUid === u.uid ? '...' : 'دخول فعلي'}
+                            </button>
+                          )}
+                          {!isSelf && (
+                            <button
+                              type="button"
+                              disabled={busy || impersonatingUid === u.uid}
+                              onClick={() => setPendingDelete(u)}
+                              className="flex items-center justify-center gap-1 rounded-xl border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              {busy ? '...' : 'حذف'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {pendingDelete && (
+                <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-900/50 p-4">
+                  <div className="w-full rounded-2xl bg-white p-4 shadow-xl">
+                    <h5 className="text-sm font-bold text-slate-900">حذف المستخدم</h5>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                      سيتم حذف ملف المستخدم «{pendingDelete.username}» وجميع بياناته من Firestore. لا يمكن التراجع عن ذلك.
+                    </p>
+                    <div className="mt-3 flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPendingDelete(null)}
+                        className="rounded-lg px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                      >
+                        إلغاء
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmDelete()}
+                        className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                      >
+                        حذف نهائي
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Android Navigation Pill */}
+              <div className="flex h-5 shrink-0 items-center justify-center bg-white">
+                <div className="h-1 w-24 rounded-full bg-slate-300" />
+              </div>
+            </>
+          ) : (
+            <>
           {/* Material 3 Header (#2563EB) */}
           <div className="flex shrink-0 items-center justify-between bg-[#2563EB] px-4 py-2.5 text-white shadow-sm">
             <div className="min-w-0">
               <h4 className="font-display text-lg font-bold leading-tight">
-                النسخ الاحتياطية • <span dir="ltr">{username}</span>
+                النسخ الاحتياطية • <span dir="ltr">{selectedUser?.username || username}</span>
               </h4>
-              <p className="truncate text-[11px] text-white/80 tabular-nums">{engineStatus}</p>
+              <p className="truncate text-[11px] text-white/80 tabular-nums">
+                {selectedUser?.phoneNumber ? `${selectedUser.phoneNumber} • ${engineStatus}` : engineStatus}
+              </p>
             </div>
           </div>
+
+          {isAdmin && selectedUser && onBackToOwner && (
+            <div className="flex shrink-0 items-center justify-between bg-amber-100 px-3 py-1.5 text-[11px] text-amber-900">
+              <span className="truncate font-medium">
+                وضع المالك • حساب: <span dir="ltr">{selectedUser.username}</span>
+              </span>
+              <button
+                type="button"
+                onClick={onBackToOwner}
+                className="flex shrink-0 items-center gap-1 font-bold text-amber-900 hover:underline"
+              >
+                <ArrowRight className="h-3 w-3" />
+                رجوع للمالك
+              </button>
+            </div>
+          )}
 
           {/* Search Bar + Count / Save TXT */}
           <div className="shrink-0 px-3 pt-2.5">
@@ -416,6 +814,8 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
           <div className="flex h-5 shrink-0 items-center justify-center bg-white">
             <div className="h-1 w-24 rounded-full bg-slate-300" />
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

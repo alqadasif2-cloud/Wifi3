@@ -148,6 +148,75 @@ fun OwnerDashboard(ownerName: String, onLogout: () -> Unit) {
                 }
             }
 
+            val pendingRequests = remember(Engine.requests) {
+                Engine.requests.filter { it.status == "pending" }
+            }
+            if (pendingRequests.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFFFFBEB)
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "طلبات حسابات بانتظار موافقتك (${pendingRequests.size})",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = Color(0xFF92400E)
+                        )
+                        pendingRequests.forEach { req ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White,
+                                shadowElevation = 1.dp
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                                    Text(req.username, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text(
+                                        "الهاتف: ${req.phoneNumber.ifBlank { "غير مسجل" }}",
+                                        fontSize = 12.sp,
+                                        color = Color(0xFF475569)
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                Engine.decideRequest(req, true) { ok, err ->
+                                                    Toast.makeText(
+                                                        ctx,
+                                                        if (ok) "تمت الموافقة على حساب ${req.username}" else (err ?: "تعذر التنفيذ"),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                                        ) { Text("موافقة", fontSize = 12.sp) }
+                                        OutlinedButton(
+                                            onClick = {
+                                                Engine.decideRequest(req, false) { ok, err ->
+                                                    Toast.makeText(
+                                                        ctx,
+                                                        if (ok) "تم رفض طلب ${req.username}" else (err ?: "تعذر التنفيذ"),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626))
+                                        ) { Text("رفض", fontSize = 12.sp) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },

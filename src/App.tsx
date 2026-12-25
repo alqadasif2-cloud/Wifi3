@@ -17,8 +17,17 @@ import { ViewerPhone } from './components/ViewerPhone';
 import { createInitialRecords } from './data/initialRecords';
 import {
   MetaStateDoc,
+  RegistrationRequest,
+  RegistrationStatus,
+  UserProfile,
+  checkIsAdmin,
   clearUserBackup,
+  decideRegistrationRequest,
+  deleteUserProfileAndData,
+  fetchAllAuthUsersViaServer,
+  findUserProfileByUsernameOrUid,
   getSavedUsername,
+  impersonateUserViaServer,
   loadInitialFilesForEpoch,
   pushIncrementalUpdate,
   saveUsername,
@@ -28,6 +37,10 @@ import {
   subscribeAuth,
   subscribeBackupMeta,
   subscribeBackupUpdates,
+  subscribeMyRegistrationRequest,
+  subscribeRegistrationRequests,
+  subscribeUserProfiles,
+  syncUserProfile,
   uploadInitialEpoch,
 } from './firebase';
 import {
@@ -71,6 +84,17 @@ export default function App() {
   const [localRecords, setLocalRecords] = useState<BackupRecord[]>(() => createInitialRecords());
   const [loadedEpochKey, setLoadedEpochKey] = useState<string>('');
   const [asyncError, setAsyncError] = useState<Error | null>(null);
+
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [serverUsers, setServerUsers] = useState<UserProfile[]>([]);
+  const [serverAdminError, setServerAdminError] = useState<string | null>(null);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [usersRefreshTick, setUsersRefreshTick] = useState(0);
+  const [requests, setRequests] = useState<RegistrationRequest[]>([]);
+  const [registrationStatus, setRegistrationStatus] = useState<RegistrationStatus>('none');
 
   const [permissions, setPermissions] = useState<PermissionsState>({
     calls: true,
@@ -117,6 +141,18 @@ export default function App() {
         setLoadedEpochKey('');
         setQueuedRecords([]);
         setPendingUpdates([]);
+        setIsAdmin(false);
+        setSelectedUser(null);
+        setUsers([]);
+        setUsersLoading(false);
+        setUsersError(null);
+        setRequests([]);
+        setRegistrationStatus('none');
+      } else if (u.email?.toLowerCase().endsWith('@backup.app')) {
+        const prefix = u.email.split('@')[0];
+        if (prefix && getSavedUsername() === 'eslam') {
+          setUsername(prefix);
+        }
       }
     });
     return unsub;
@@ -124,11 +160,137 @@ export default function App() {
 
   const uid = user?.uid ?? null;
 
-  // Subscribe to Firestore meta/state when authenticated
+  // Check admin / owner role when signed-in user changes
   useEffect(() => {
-    if (!authReady || !uid) return;
+    if (!authReady || !user) {
+      setIsAdmin(false);
+      setSelectedUser(null);
+      return;
+    }
+    let cancelled = false;
+    checkIsAdmin(user).then((res) => {
+      if (cancelled) return;
+      setIsAdmin(res.isAdmin);
+      if (res.error && !res.isAdmin) {
+        setUsersError(res.error);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  // Listen to current user's registration approval status (skipped for owner)
+  useEffect(() => {
+    if (!authReady || !user || isAdmin) {
+      setRegistrationStatus('none');
+      return;
+    }
+    return subscribeMyRegistrationRequest(user.uid, (status) => {
+      setRegistrationStatus(status);
+      if (status === 'none' || status === 'approved') {
+        const fallbackName = user.email?.toLowerCase().endsWith('@backup.app')
+          ? user.email.split('@')[0]
+          : user.displayName || user.email?.split('@')[0] || user.uid.slice(0, 12);
+        void syncUserProfile(user.uid, fallbackName, '', false);
+      }
+    });
+  }, [authReady, user, isAdmin]);
+
+  // Owner listens to pending account registration requests
+  useEffect(() => {
+    if (!authReady || !uid || !isAdmin) {
+      setRequests([]);
+      return;
+    }
+    return subscribeRegistrationRequests(
+      (list) => setRequests(list),
+      (msg) => setUsersError((prev) => prev || msg)
+    );
+  }, [authReady, uid, isAdmin, usersRefreshTick]);
+
+  // Subscribe to all user profiles when signed in as owner/admin
+  useEffect(() => {
+    if (!authReady || !uid || !isAdmin) return;
+    setUsersLoading(true);
+    setUsersError(null);
+    return subscribeUserProfiles(
+      (list) => {
+        setUsers(list);
+        setUsersLoading(false);
+        setUsersError(null);
+      },
+      (msg) => {
+        setUsersLoading(false);
+        setUsersError(msg);
+      }
+    );
+  }, [authReady, uid, isAdmin, usersRefreshTick]);
+
+  // Also fetch full Firebase Auth user list via server Admin SDK when IAM is granted
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) {
+      setServerUsers([]);
+      setServerAdminError(null);
+      return;
+    }
+    let cancelled = false;
+    fetchAllAuthUsersViaServer(user).then((res) => {
+      if (cancelled) return;
+      if (res.error) {
+        setServerUsers([]);
+        setServerAdminError(
+          res.code === 'IAM_MISSING'
+            ? 'لإظهار جميع حسابات Firebase Auth وتفعيل «دخول فعلي»، امنح حساب الخدمة صلاحيات roles/firebaseauth.admin و roles/datastore.viewer (و roles/iam.serviceAccountTokenCreator لتوقيع الدخول).'
+            : null
+        );
+        return;
+      }
+      setServerAdminError(null);
+      setServerUsers(res.users);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isAdmin, usersRefreshTick]);
+
+  const mergedUsers = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    for (const u of serverUsers) {
+      map.set(u.uid, u);
+    }
+    for (const u of users) {
+      const existing = map.get(u.uid);
+      if (existing) {
+        map.set(u.uid, {
+          uid: u.uid,
+          username: u.username && u.username !== '—' ? u.username : existing.username,
+          phoneNumber: u.phoneNumber || existing.phoneNumber,
+          createdAtMs: u.createdAtMs || existing.createdAtMs,
+        });
+      } else {
+        map.set(u.uid, u);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [serverUsers, users]);
+
+  // Owner views selectedUser's backups; regular user views their own backups
+  const viewUid = isAdmin ? (selectedUser ? selectedUser.uid : null) : uid;
+
+  // Clear cached backup state when switching the inspected target user
+  useEffect(() => {
+    setMetaState(null);
+    setInitialFileRecords([]);
+    setLiveUpdateRecords([]);
+    setLoadedEpochKey('');
+  }, [viewUid]);
+
+  // Subscribe to Firestore meta/state for the active target UID
+  useEffect(() => {
+    if (!authReady || !viewUid) return;
     return subscribeBackupMeta(
-      uid,
+      viewUid,
       (meta) => {
         setMetaState(meta);
         if (meta) {
@@ -139,9 +301,16 @@ export default function App() {
           setLoadedEpochKey('');
         }
       },
-      (err) => setAsyncError(err)
+      (err) => {
+        if (isAdmin && selectedUser) {
+          showToast('تعذر قراءة بيانات المستخدم من Firestore — تأكد من نشر القواعد');
+          setUsersError(err.message);
+        } else {
+          setAsyncError(err);
+        }
+      }
     );
-  }, [authReady, uid]);
+  }, [authReady, viewUid, isAdmin, selectedUser]);
 
   const activeEpoch = metaState?.epoch ?? 0;
   const partsCalls = metaState?.parts.calls ?? 0;
@@ -150,12 +319,12 @@ export default function App() {
 
   // Load initial file chunks once per epoch
   useEffect(() => {
-    if (!authReady || !uid || activeEpoch <= 0) return;
-    const key = `${uid}:${activeEpoch}:${partsCalls}:${partsSms}:${partsContacts}`;
+    if (!authReady || !viewUid || activeEpoch <= 0) return;
+    const key = `${viewUid}:${activeEpoch}:${partsCalls}:${partsSms}:${partsContacts}`;
     if (key === loadedEpochKey) return;
 
     let cancelled = false;
-    loadInitialFilesForEpoch(uid, activeEpoch, {
+    loadInitialFilesForEpoch(viewUid, activeEpoch, {
       calls: partsCalls,
       sms: partsSms,
       contacts: partsContacts,
@@ -169,35 +338,137 @@ export default function App() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setAsyncError(err instanceof Error ? err : new Error(String(err)));
+          if (isAdmin && selectedUser) {
+            showToast('تعذر تحميل ملفات المستخدم من Firestore');
+          } else {
+            setAsyncError(err instanceof Error ? err : new Error(String(err)));
+          }
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, activeEpoch, partsCalls, partsSms, partsContacts, loadedEpochKey]);
+  }, [authReady, viewUid, activeEpoch, partsCalls, partsSms, partsContacts, loadedEpochKey, isAdmin, selectedUser]);
 
   // Subscribe to incremental updates in Firestore for activeEpoch
   useEffect(() => {
-    if (!authReady || !uid || activeEpoch <= 0) return;
+    if (!authReady || !viewUid || activeEpoch <= 0) return;
     return subscribeBackupUpdates(
-      uid,
+      viewUid,
       activeEpoch,
       (recs) => {
         setLiveUpdateRecords(recs);
         setLastSyncTime(nowTimeStr());
       },
-      (err) => setAsyncError(err)
+      (err) => {
+        if (isAdmin && selectedUser) {
+          showToast('تعذر متابعة تحديثات المستخدم');
+        } else {
+          setAsyncError(err);
+        }
+      }
     );
-  }, [authReady, uid, activeEpoch]);
+  }, [authReady, viewUid, activeEpoch, isAdmin, selectedUser]);
 
   const activeRecords = useMemo(
     () => (uid ? [...initialFileRecords, ...liveUpdateRecords] : localRecords),
     [uid, initialFileRecords, liveUpdateRecords, localRecords]
   );
 
-  const epochReady = uid ? Boolean(metaState && metaState.epoch > 0) : true;
+  const epochReady = viewUid ? Boolean(metaState && metaState.epoch > 0) : !uid;
+
+  const handleRefreshUsers = () => {
+    setUsersRefreshTick((t) => t + 1);
+  };
+
+  const handleSelectUser = (profile: UserProfile) => {
+    setMetaState(null);
+    setInitialFileRecords([]);
+    setLiveUpdateRecords([]);
+    setLoadedEpochKey('');
+    setSelectedUser(profile);
+  };
+
+  const handleBackToOwner = () => {
+    setMetaState(null);
+    setInitialFileRecords([]);
+    setLiveUpdateRecords([]);
+    setLoadedEpochKey('');
+    setSelectedUser(null);
+  };
+
+  const handleDirectLogin = async (raw: string): Promise<string | null> => {
+    const clean = raw.trim();
+    if (!clean) {
+      return 'أدخل اسم المستخدم أو معرّف UID';
+    }
+    try {
+      const found = await findUserProfileByUsernameOrUid(clean, users);
+      if (!found) {
+        return 'لم يتم العثور على مستخدم بهذا الاسم أو المعرّف';
+      }
+      handleSelectUser(found);
+      showToast(`تم الدخول المباشر إلى حساب ${found.username}`);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'تعذر البحث عن المستخدم';
+    }
+  };
+
+  const handleDeleteUser = async (targetUid: string): Promise<string | null> => {
+    try {
+      await deleteUserProfileAndData(targetUid);
+      setUsers((prev) => prev.filter((u) => u.uid !== targetUid));
+      setServerUsers((prev) => prev.filter((u) => u.uid !== targetUid));
+      if (selectedUser?.uid === targetUid) {
+        handleBackToOwner();
+      }
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'تعذر حذف المستخدم من Firestore';
+    }
+  };
+
+  const handleImpersonateUser = async (profile: UserProfile): Promise<string | null> => {
+    if (!user) return 'يرجى تسجيل الدخول كمالك أولاً';
+    const res = await impersonateUserViaServer(user, profile.uid);
+    if (!res.ok) {
+      if (res.code === 'IAM_MISSING') {
+        return 'لتفعيل الدخول الفعلي، امنح حساب الخدمة صلاحيتي roles/firebaseauth.admin و roles/iam.serviceAccountTokenCreator في IAM.';
+      }
+      return res.error || 'تعذر إنشاء جلسة الدخول للحساب';
+    }
+    if (res.username) {
+      setUsername(res.username);
+    }
+    showToast(`تم تسجيل الدخول الفعلي إلى حساب ${res.username || profile.username}`);
+    return null;
+  };
+
+  const handleApproveRequest = async (req: RegistrationRequest): Promise<string | null> => {
+    try {
+      await decideRegistrationRequest(req, 'approved');
+      setRequests((prev) =>
+        prev.map((r) => (r.uid === req.uid ? { ...r, status: 'approved' } : r))
+      );
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'تعذر الموافقة على الطلب';
+    }
+  };
+
+  const handleRejectRequest = async (req: RegistrationRequest): Promise<string | null> => {
+    try {
+      await decideRegistrationRequest(req, 'rejected');
+      setRequests((prev) =>
+        prev.map((r) => (r.uid === req.uid ? { ...r, status: 'rejected' } : r))
+      );
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'تعذر رفض الطلب';
+    }
+  };
 
   const handleUpdateUsername = (next: string) => {
     const saved = saveUsername(next);
@@ -255,7 +526,8 @@ export default function App() {
   const handlePasswordAuth = async (
     targetUsername: string,
     targetPassword: string,
-    createAccount: boolean
+    createAccount: boolean,
+    phoneNumber = ''
   ) => {
     const u = targetUsername.trim();
     if (!u) {
@@ -269,9 +541,13 @@ export default function App() {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      await signInWithUsernamePassword(u, targetPassword, createAccount);
+      await signInWithUsernamePassword(u, targetPassword, createAccount, phoneNumber);
       setUsername(u);
-      showToast(createAccount ? `تم إنشاء الحساب (${u}) والربط بـ Firebase` : `تم تسجيل الدخول (${u})`);
+      showToast(
+        createAccount
+          ? `تم إرسال طلب إنشاء الحساب (${u}) إلى المالك بانتظار الموافقة`
+          : `تم تسجيل الدخول (${u})`
+      );
     } catch (err) {
       const localized = formatAuthError(err);
       setAuthError(localized);
@@ -347,6 +623,26 @@ export default function App() {
       return;
     }
 
+    if (isAdmin && !selectedUser) {
+      handleRefreshUsers();
+      showToast('تم تحديث قائمة المستخدمين');
+      return;
+    }
+
+    if (isAdmin && selectedUser) {
+      showToast(`أنت في وضع المالك وتعرض حساب ${selectedUser.username} (قراءة/حذف فقط)`);
+      return;
+    }
+
+    if (!isAdmin && (registrationStatus === 'pending' || registrationStatus === 'rejected')) {
+      showToast(
+        registrationStatus === 'pending'
+          ? 'طلبك بانتظار موافقة المالك'
+          : 'تم رفض طلب إنشاء الحساب من قِبل المالك'
+      );
+      return;
+    }
+
     setSyncBusy(true);
     try {
       if (!epochReady) {
@@ -368,6 +664,18 @@ export default function App() {
   };
 
   const simulateEvent = async (section: SectionKey) => {
+    if (isAdmin) {
+      showToast('وضع المالك مخصص لعرض الحسابات وإدارتها (بدون إرسال أحداث تجريبية)');
+      return;
+    }
+    if (registrationStatus === 'pending' || registrationStatus === 'rejected') {
+      showToast(
+        registrationStatus === 'pending'
+          ? 'الحساب بانتظار موافقة المالك'
+          : 'تم رفض طلب إنشاء الحساب'
+      );
+      return;
+    }
     if (!permissions[section]) {
       showToast('الصلاحية لهذا القسم مرفوضة في التطبيق الأول');
       return;
@@ -622,6 +930,7 @@ export default function App() {
                 onGoogleLogin={handleGoogleLogin}
                 onLogout={handleLogout}
                 onSyncNow={handleSyncNow}
+                registrationStatus={registrationStatus}
               />
             </div>
           </div>
@@ -784,6 +1093,22 @@ export default function App() {
                   engineStatus={viewerEngineStatus}
                   isOnline={isOnline}
                   onNotify={showToast}
+                  isAdmin={isAdmin}
+                  selectedUser={selectedUser}
+                  users={mergedUsers}
+                  usersLoading={usersLoading}
+                  usersError={usersError}
+                  serverAdminError={serverAdminError}
+                  onRefreshUsers={handleRefreshUsers}
+                  onSelectUser={handleSelectUser}
+                  onDirectLogin={handleDirectLogin}
+                  onBackToOwner={handleBackToOwner}
+                  onDeleteUser={handleDeleteUser}
+                  onImpersonateUser={handleImpersonateUser}
+                  currentUid={uid}
+                  requests={requests}
+                  onApproveRequest={handleApproveRequest}
+                  onRejectRequest={handleRejectRequest}
                 />
               </div>
             </div>

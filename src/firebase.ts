@@ -5,6 +5,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
+  signInWithCustomToken,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -23,6 +24,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -149,22 +151,69 @@ export function usernameToEmail(username: string): string {
   return `${clean}@backup.app`;
 }
 
+export async function syncUserProfile(
+  uid: string,
+  username: string,
+  phoneNumber = '',
+  isCreate = false
+): Promise<{ ok: boolean; error: string | null }> {
+  const safeName = (username.trim() || 'user').slice(0, 64);
+  const safePhone = phoneNumber.trim().slice(0, 32);
+  const ref = doc(db, 'profiles', uid);
+  try {
+    if (isCreate) {
+      await setDoc(ref, {
+        uid,
+        username: safeName,
+        phoneNumber: safePhone,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, error: null };
+    }
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid,
+        username: safeName,
+        phoneNumber: safePhone,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return { ok: true, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function signInWithUsernamePassword(
   username: string,
   password: string,
-  createAccount = false
+  createAccount = false,
+  phoneNumber = ''
 ): Promise<User> {
   const email = usernameToEmail(username);
   const res = createAccount
     ? await createUserWithEmailAndPassword(auth, email, password)
     : await signInWithEmailAndPassword(auth, email, password);
-  saveUsername(username.trim());
+  const cleanName = username.trim();
+  saveUsername(cleanName);
+  if (createAccount) {
+    await submitRegistrationRequest(res.user.uid, cleanName, phoneNumber);
+  }
   return res.user;
 }
 
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  const u = result.user;
+  const fallbackName = u.displayName || u.email?.split('@')[0] || u.uid.slice(0, 12);
+  await syncUserProfile(u.uid, fallbackName, '', false);
+  return u;
 }
 
 export async function signOutFirebase(): Promise<void> {
@@ -450,3 +499,330 @@ export async function clearUserBackup(uid: string): Promise<void> {
   }
 }
 
+export const OWNER_UID = 'uRVaOWcCLOcm8eWQNolPjryhvco2';
+const BOOTSTRAP_ADMIN_EMAIL = 'lat53312@gmail.com';
+
+export interface UserProfile {
+  uid: string;
+  username: string;
+  phoneNumber: string;
+  createdAtMs: number;
+}
+
+export async function checkIsAdmin(user: User | null): Promise<{ isAdmin: boolean; error: string | null }> {
+  if (!user) return { isAdmin: false, error: null };
+  if (user.uid === OWNER_UID) return { isAdmin: true, error: null };
+  if (user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified) {
+    return { isAdmin: true, error: null };
+  }
+  try {
+    const snap = await getDocFromServer(doc(db, 'admins', user.uid));
+    return { isAdmin: snap.exists(), error: null };
+  } catch (err) {
+    return {
+      isAdmin: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export function subscribeUserProfiles(
+  onUsers: (users: UserProfile[]) => void,
+  onError: (message: string) => void
+): Unsubscribe {
+  const q = query(collection(db, 'profiles'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: UserProfile[] = snap.docs.map((d) => {
+        const data = d.data();
+        const ts = data.createdAt?.toMillis?.() ?? 0;
+        return {
+          uid: String(data.uid || d.id),
+          username: String(data.username || '—').trim() || '—',
+          phoneNumber: String(data.phoneNumber || '').trim(),
+          createdAtMs: typeof ts === 'number' ? ts : 0,
+        };
+      });
+      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onUsers(list);
+    },
+    (error) => {
+      onError(error instanceof Error ? error.message : String(error));
+    }
+  );
+}
+
+export async function findUserProfileByUsernameOrUid(
+  raw: string,
+  cached: UserProfile[]
+): Promise<UserProfile | null> {
+  const clean = raw.trim();
+  if (!clean) return null;
+  const local = cached.find(
+    (u) => u.username.toLowerCase() === clean.toLowerCase() || u.uid === clean
+  );
+  if (local) return local;
+
+  const snap = await getDocs(
+    query(collection(db, 'profiles'), where('username', '==', clean), limit(1))
+  );
+  if (!snap.empty) {
+    const d = snap.docs[0];
+    const data = d.data();
+    return {
+      uid: String(data.uid || d.id),
+      username: String(data.username || clean).trim() || clean,
+      phoneNumber: String(data.phoneNumber || '').trim(),
+      createdAtMs: data.createdAt?.toMillis?.() ?? 0,
+    };
+  }
+
+  if (/^[a-zA-Z0-9_-]{1,128}$/.test(clean)) {
+    const byId = await getDoc(doc(db, 'profiles', clean));
+    if (byId.exists()) {
+      const data = byId.data();
+      return {
+        uid: String(data.uid || byId.id),
+        username: String(data.username || clean).trim() || clean,
+        phoneNumber: String(data.phoneNumber || '').trim(),
+        createdAtMs: data.createdAt?.toMillis?.() ?? 0,
+      };
+    }
+    const metaSnap = await getDoc(doc(db, 'users', clean, 'meta', 'state'));
+    if (metaSnap.exists()) {
+      return {
+        uid: clean,
+        username: clean,
+        phoneNumber: '',
+        createdAtMs: 0,
+      };
+    }
+  }
+  return null;
+}
+
+export async function deleteUserProfileAndData(uid: string): Promise<void> {
+  const deleteSub = async (sub: 'files' | 'updates') => {
+    while (true) {
+      const snap = await getDocs(query(collection(db, 'users', uid, sub), limit(300)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      if (snap.size < 300) break;
+    }
+  };
+  await deleteSub('files');
+  await deleteSub('updates');
+  await deleteDoc(doc(db, 'users', uid, 'meta', 'state')).catch(() => undefined);
+  await deleteDoc(doc(db, 'profiles', uid));
+}
+
+export interface ServerUsersResult {
+  users: UserProfile[];
+  error: string | null;
+  code: string | null;
+}
+
+export async function fetchAllAuthUsersViaServer(user: User): Promise<ServerUsersResult> {
+  try {
+    const token = await user.getIdToken();
+    const res = await fetch('/api/admin/users', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      users?: UserProfile[];
+      error?: string;
+      code?: string;
+    };
+    if (!res.ok) {
+      return {
+        users: [],
+        error: payload.error || `HTTP ${res.status}`,
+        code: payload.code || null,
+      };
+    }
+    return {
+      users: Array.isArray(payload.users) ? payload.users : [],
+      error: null,
+      code: null,
+    };
+  } catch (err) {
+    return {
+      users: [],
+      error: err instanceof Error ? err.message : String(err),
+      code: 'NETWORK_ERROR',
+    };
+  }
+}
+
+export async function impersonateUserViaServer(
+  adminUser: User,
+  targetUid: string
+): Promise<{ ok: boolean; username: string | null; error: string | null; code: string | null }> {
+  try {
+    const token = await adminUser.getIdToken();
+    const res = await fetch('/api/admin/impersonate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ uid: targetUid }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      customToken?: string;
+      username?: string;
+      error?: string;
+      code?: string;
+    };
+    if (!res.ok || !payload.customToken) {
+      return {
+        ok: false,
+        username: null,
+        error: payload.error || `HTTP ${res.status}`,
+        code: payload.code || null,
+      };
+    }
+    await signInWithCustomToken(auth, payload.customToken);
+    if (payload.username) saveUsername(payload.username);
+    return { ok: true, username: payload.username || null, error: null, code: null };
+  } catch (err) {
+    return {
+      ok: false,
+      username: null,
+      error: err instanceof Error ? err.message : String(err),
+      code: 'NETWORK_ERROR',
+    };
+  }
+}
+
+export type RegistrationStatus = 'pending' | 'approved' | 'rejected' | 'none';
+
+export interface RegistrationRequest {
+  uid: string;
+  username: string;
+  phoneNumber: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAtMs: number;
+}
+
+export async function submitRegistrationRequest(
+  uid: string,
+  username: string,
+  phoneNumber: string
+): Promise<{ ok: boolean; error: string | null }> {
+  const safeName = (username.trim() || 'user').slice(0, 64);
+  const safePhone = phoneNumber.trim().slice(0, 32);
+  try {
+    await setDoc(doc(db, 'registrationRequests', uid), {
+      uid,
+      username: safeName,
+      phoneNumber: safePhone,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export function subscribeMyRegistrationRequest(
+  uid: string,
+  onStatus: (status: RegistrationStatus) => void,
+  onError?: (msg: string) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'registrationRequests', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onStatus('none');
+        return;
+      }
+      const s = snap.data().status;
+      if (s === 'pending' || s === 'approved' || s === 'rejected') {
+        onStatus(s);
+      } else {
+        onStatus('none');
+      }
+    },
+    (error) => {
+      onError?.(error instanceof Error ? error.message : String(error));
+      onStatus('none');
+    }
+  );
+}
+
+export function subscribeRegistrationRequests(
+  onList: (requests: RegistrationRequest[]) => void,
+  onError: (message: string) => void
+): Unsubscribe {
+  const q = query(collection(db, 'registrationRequests'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: RegistrationRequest[] = snap.docs.map((d) => {
+        const data = d.data();
+        const rawStatus = data.status;
+        const status: 'pending' | 'approved' | 'rejected' =
+          rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+        const ts = data.createdAt?.toMillis?.() ?? 0;
+        return {
+          uid: String(data.uid || d.id),
+          username: String(data.username || '—').trim() || '—',
+          phoneNumber: String(data.phoneNumber || '').trim(),
+          status,
+          createdAtMs: typeof ts === 'number' ? ts : 0,
+        };
+      });
+      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onList(list);
+    },
+    (error) => {
+      onError(error instanceof Error ? error.message : String(error));
+    }
+  );
+}
+
+export async function decideRegistrationRequest(
+  req: RegistrationRequest,
+  decision: 'approved' | 'rejected'
+): Promise<void> {
+  const reqRef = doc(db, 'registrationRequests', req.uid);
+  if (decision === 'rejected') {
+    await updateDoc(reqRef, {
+      status: 'rejected',
+      updatedAt: serverTimestamp(),
+    });
+    return;
+  }
+  const profileRef = doc(db, 'profiles', req.uid);
+  const existingProfile = await getDoc(profileRef);
+  const batch = writeBatch(db);
+  batch.update(reqRef, {
+    status: 'approved',
+    updatedAt: serverTimestamp(),
+  });
+  if (existingProfile.exists()) {
+    batch.update(profileRef, {
+      username: req.username.slice(0, 64),
+      phoneNumber: req.phoneNumber.slice(0, 32),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(profileRef, {
+      uid: req.uid,
+      username: req.username.slice(0, 64),
+      phoneNumber: req.phoneNumber.slice(0, 32),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  await batch.commit();
+}
